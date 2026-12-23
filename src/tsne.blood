@@ -295,7 +295,7 @@ pub fn tsne_2d(xs: Vec<f64>, n: u64, dim: u64, perplexity: f64, iters: u64, seed
         } else {
             let use_p: Vec<f64> = if it < 100 { p4 } else { p }
             let momentum: f64 = if it < 100 { 0.5 } else { 0.8 }
-            let lr: f64 = 200.0
+            let lr: f64 = if n.to_f64() / 12.0 > 50.0 { n.to_f64() / 12.0 } else { 50.0 }
             let qnum: Vec<f64> = {
                 let out: Vec<f64> = Vec.with_capacity<f64>(n * n)
                 loop (idx: u64 = 0, acc: Vec<f64> = out) {
@@ -394,4 +394,9 @@ test "tsne_2d separates two clusters" {
     let d_same: f64 = sq_dist_flat(y, 0, 1, 2)
     let d_far: f64 = sq_dist_flat(y, 0, 3, 2)
     assert d_far > d_same
+    // Bounded output: guards against optimizer divergence (lr scaled like sklearn's auto).
+    let max_abs: f64 = loop (i: u64 = 0, best: f64 = 0.0) {
+        if i >= y.len() { break best } else { continue(i + 1, if abs_f64(y[i]) > best { abs_f64(y[i]) } else { best }) }
+    }
+    assert max_abs < 100.0
 }
