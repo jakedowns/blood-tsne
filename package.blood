@@ -1,4 +1,4 @@
 Package {
-    name: "blood-tsne"
+    name: "blood_tsne"
     src: "src"
 }
