@@ -1,0 +1,9 @@
+# Blood build/cache artifacts
+.blood/
+target/
+
+# macOS
+.DS_Store
+
+# reference repos (read-only, not committed)
+refs/

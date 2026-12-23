@@ -1,0 +1,370 @@
+namespace blood_tsne;
+
+/// Absolute value for f64.
+pub fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+/// Squared Euclidean distance between rows i and j in flat row-major matrix.
+pub fn sq_dist_flat(xs: Vec<f64>, i: u64, j: u64, dim: u64) -> f64 {
+    loop (k: u64 = 0, sum: f64 = 0.0) {
+        if k >= dim {
+            break sum
+        } else {
+            let d: f64 = xs[i * dim + k] - xs[j * dim + k]
+            continue(k + 1, sum + d * d)
+        }
+    }
+}
+
+fn sum_vec(xs: Vec<f64>) -> f64 {
+    let n: u64 = xs.len()
+    loop (i: u64 = 0, s: f64 = 0.0) {
+        if i >= n { break s } else { continue(i + 1, s + xs[i]) }
+    }
+}
+
+fn row_from_beta(sq_dists_row: Vec<f64>, i: u64, n: u64, beta: f64) -> Vec<f64> {
+    let raw: Vec<f64> = Vec.with_capacity<f64>(n)
+    loop (j: u64 = 0, raw_acc: Vec<f64> = raw) {
+        if j >= n {
+            let sum: f64 = sum_vec(raw_acc)
+            let out: Vec<f64> = Vec.with_capacity<f64>(n)
+            loop (k: u64 = 0, out_acc: Vec<f64> = out) {
+                if k >= n {
+                    break out_acc
+                } else {
+                    let v: f64 = if sum > 0.0 { raw_acc[k] / sum } else { 0.0 }
+                    out_acc.push(v)
+                    continue(k + 1, out_acc)
+                }
+            }
+            break out_acc
+        } else {
+            if j == i {
+                raw_acc.push(0.0)
+            } else {
+                raw_acc.push(std.f64.exp(0.0 - beta * sq_dists_row[j]))
+            }
+            continue(j + 1, raw_acc)
+        }
+    }
+}
+
+fn entropy_of_row(row: Vec<f64>, i: u64, n: u64) -> f64 {
+    loop (j: u64 = 0, h: f64 = 0.0) {
+        if j >= n {
+            break h
+        } else {
+            if j == i {
+                continue(j + 1, h)
+            } else {
+                let p: f64 = row[j]
+                if p > 1.0e-12 {
+                    continue(j + 1, h - p * std.f64.ln(p))
+                } else {
+                    continue(j + 1, h)
+                }
+            }
+        }
+    }
+}
+
+/// Binary-search beta for one row so perplexity matches target.
+fn conditional_row(sq_dists_row: Vec<f64>, i: u64, n: u64, target_h: f64) -> Vec<f64> {
+    let beta0: f64 = 1.0
+    let betamin0: f64 = 0.0 - 1.0e30
+    let betamax0: f64 = 1.0e30
+    let row0: Vec<f64> = row_from_beta(sq_dists_row, i, n, beta0)
+    loop (iter: u64 = 0, beta: f64 = beta0, betamin: f64 = betamin0, betamax: f64 = betamax0, row: Vec<f64> = row0) {
+        if iter >= 50 {
+            break row
+        } else {
+            let h: f64 = entropy_of_row(row, i, n)
+            let diff: f64 = h - target_h
+            if abs_f64(diff) < 1.0e-5 {
+                break row
+            } else {
+                let beta_next: f64 = if diff > 0.0 {
+                    if betamax >= 1.0e29 { beta * 2.0 } else { (beta + betamax) / 2.0 }
+                } else {
+                    if betamin <= 0.0 - 1.0e29 { beta / 2.0 } else { (beta + betamin) / 2.0 }
+                }
+                let betamin_next: f64 = if diff > 0.0 { beta } else { betamin }
+                let betamax_next: f64 = if diff > 0.0 { betamax } else { beta }
+                let row_next: Vec<f64> = row_from_beta(sq_dists_row, i, n, beta_next)
+                continue(iter + 1, beta_next, betamin_next, betamax_next, row_next)
+            }
+        }
+    }
+}
+
+/// Flat n*n pairwise squared distances.
+pub fn pairwise_sq_dists(xs: Vec<f64>, n: u64, dim: u64) -> Vec<f64> {
+    let total: u64 = n * n
+    let mut_out: Vec<f64> = Vec.with_capacity<f64>(total)
+    loop (idx: u64 = 0, out: Vec<f64> = mut_out) {
+        if idx >= total {
+            break out
+        } else {
+            let i: u64 = idx / n
+            let j: u64 = idx % n
+            if i == j {
+                out.push(0.0)
+            } else {
+                out.push(sq_dist_flat(xs, i, j, dim))
+            }
+            continue(idx + 1, out)
+        }
+    }
+}
+
+/// Symmetrized joint probabilities P (flat n*n), sum(P)=1, P_ii=0.
+pub fn joint_probabilities(xs: Vec<f64>, n: u64, dim: u64, perplexity: f64) -> Vec<f64> {
+    let d2: Vec<f64> = pairwise_sq_dists(xs, n, dim)
+    let target_h: f64 = std.f64.ln(perplexity)
+    let p_cond: Vec<f64> = Vec.with_capacity<f64>(n * n)
+    loop (i: u64 = 0, p_acc: Vec<f64> = p_cond) {
+        if i >= n {
+            let out: Vec<f64> = Vec.with_capacity<f64>(n * n)
+            let denom: f64 = 2.0 * n.to_f64()
+            loop (idx: u64 = 0, out_acc: Vec<f64> = out) {
+                if idx >= n * n {
+                    break out_acc
+                } else {
+                    let ii: u64 = idx / n
+                    let jj: u64 = idx % n
+                    let v: f64 = (p_acc[ii * n + jj] + p_acc[jj * n + ii]) / denom
+                    out_acc.push(v)
+                    continue(idx + 1, out_acc)
+                }
+            }
+            break out_acc
+        } else {
+            let row_d: Vec<f64> = Vec.with_capacity<f64>(n)
+            loop (j: u64 = 0, rd: Vec<f64> = row_d) {
+                if j >= n {
+                    break rd
+                } else {
+                    rd.push(d2[i * n + j])
+                    continue(j + 1, rd)
+                }
+            }
+            let prow: Vec<f64> = conditional_row(row_d, i, n, target_h)
+            loop (j: u64 = 0, p2: Vec<f64> = p_acc) {
+                if j >= n {
+                    break p2
+                } else {
+                    p2.push(prow[j])
+                    continue(j + 1, p2)
+                }
+            }
+            continue(i + 1, p2)
+        }
+    }
+}
+
+fn zeros_f64(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    loop (i: u64 = 0, acc: Vec<f64> = out) {
+        if i >= n { break acc } else { acc.push(0.0); continue(i + 1, acc) }
+    }
+}
+
+fn vec_set(xs: Vec<f64>, i: u64, v: f64) -> Vec<f64> {
+    let n: u64 = xs.len()
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    loop (j: u64 = 0, acc: Vec<f64> = out) {
+        if j >= n {
+            break acc
+        } else {
+            if j == i { acc.push(v) } else { acc.push(xs[j]) }
+            continue(j + 1, acc)
+        }
+    }
+}
+
+/// Tiny deterministic PRNG (splitmix64) so tests are reproducible.
+@derive(Copy)
+pub struct Prng {
+    state: u64,
+}
+
+@derive(Copy)
+pub struct PrngNext {
+    rng: Prng,
+    value: u64,
+}
+
+pub fn prng_new(seed: u64) -> Prng {
+    Prng { state: seed }
+}
+
+@overflow(wrap)
+pub fn prng_next(r: Prng) -> PrngNext {
+    let s: u64 = r.state + 11400714819323198485
+    let z1: u64 = (s ^ (s >> 30)) * 13787848793156543929
+    let z2: u64 = (z1 ^ (z1 >> 27)) * 10723151780598845931
+    PrngNext { rng: Prng { state: s }, value: z2 ^ (z2 >> 31) }
+}
+
+/// Uniform in [0,1) from top 53 bits.
+pub fn prng_unit(r: Prng) -> (Prng, f64) {
+    let n: PrngNext = prng_next(r)
+    let v: f64 = (n.value >> 11).to_f64() * 0.00000000000000011102230246251565
+    (n.rng, v)
+}
+
+/// Approx standard normal via Box-Muller.
+pub fn prng_normal(r: Prng) -> (Prng, f64) {
+    let a = prng_unit(r)
+    let r1: Prng = a.0
+    let u1_raw: f64 = a.1
+    let b = prng_unit(r1)
+    let r2: Prng = b.0
+    let u2: f64 = b.1
+    let u1: f64 = if u1_raw < 1.0e-12 { 1.0e-12 } else { u1_raw }
+    let mag: f64 = std.f64.sqrt(0.0 - 2.0 * std.f64.ln(u1))
+    let z: f64 = mag * std.f64.cos(2.0 * 3.141592653589793 * u2)
+    (r2, z)
+}
+
+pub fn init_embedding(n: u64, out_dim: u64, seed: u64) -> Vec<f64> {
+    let total: u64 = n * out_dim
+    let out: Vec<f64> = Vec.with_capacity<f64>(total)
+    loop (i: u64 = 0, acc: Vec<f64> = out, r: Prng = prng_new(seed)) {
+        if i >= total {
+            break acc
+        } else {
+            let s = prng_normal(r)
+            acc.push(s.1 * 0.0001)
+            continue(i + 1, acc, s.0)
+        }
+    }
+}
+
+@derive(Copy)
+struct StepState {
+    y: Vec<f64>,
+    vel: Vec<f64>,
+    gains: Vec<f64>,
+}
+
+fn step_state(y: Vec<f64>, vel: Vec<f64>, gains: Vec<f64>) -> StepState {
+    StepState { y: y, vel: vel, gains: gains }
+}
+
+/// Exact t-SNE (O(N^2)) to 2D. Small N only.
+pub fn tsne_2d(xs: Vec<f64>, n: u64, dim: u64, perplexity: f64, iters: u64, seed: u64) -> Vec<f64> {
+    let out_dim: u64 = 2
+    let p: Vec<f64> = joint_probabilities(xs, n, dim, perplexity)
+    let p4: Vec<f64> = {
+        let out: Vec<f64> = Vec.with_capacity<f64>(n * n)
+        loop (i: u64 = 0, acc: Vec<f64> = out) {
+            if i >= n * n { break acc } else { acc.push(p[i] * 4.0); continue(i + 1, acc) }
+        }
+    }
+    let y0: Vec<f64> = init_embedding(n, out_dim, seed)
+    let gains0: Vec<f64> = {
+        let out: Vec<f64> = Vec.with_capacity<f64>(n * out_dim)
+        loop (i: u64 = 0, acc: Vec<f64> = out) {
+            if i >= n * out_dim { break acc } else { acc.push(1.0); continue(i + 1, acc) }
+        }
+    }
+    let vel0: Vec<f64> = zeros_f64(n * out_dim)
+    loop (it: u64 = 0, y: Vec<f64> = y0, vel: Vec<f64> = vel0, gains: Vec<f64> = gains0) {
+        if it >= iters {
+            break y
+        } else {
+            let use_p: Vec<f64> = if it < 100 { p4 } else { p }
+            let momentum: f64 = if it < 100 { 0.5 } else { 0.8 }
+            let lr: f64 = 200.0
+            let qnum: Vec<f64> = {
+                let out: Vec<f64> = Vec.with_capacity<f64>(n * n)
+                loop (idx: u64 = 0, acc: Vec<f64> = out) {
+                    if idx >= n * n {
+                        break acc
+                    } else {
+                        let i: u64 = idx / n
+                        let j: u64 = idx % n
+                        if i == j {
+                            acc.push(0.0)
+                        } else {
+                            let d2: f64 = sq_dist_flat(y, i, j, out_dim)
+                            acc.push(1.0 / (1.0 + d2))
+                        }
+                        continue(idx + 1, acc)
+                    }
+                }
+            }
+            let z: f64 = sum_vec(qnum)
+            let grad0: Vec<f64> = zeros_f64(n * out_dim)
+            let grad: Vec<f64> = loop (i: u64 = 0, gacc: Vec<f64> = grad0) {
+                if i >= n {
+                    break gacc
+                } else {
+                    let gnext: Vec<f64> = loop (j: u64 = 0, g2: Vec<f64> = gacc) {
+                        if j >= n {
+                            break g2
+                        } else {
+                            if i == j {
+                                continue(j + 1, g2)
+                            } else {
+                                let pij: f64 = use_p[i * n + j]
+                                let qij: f64 = if z > 0.0 { qnum[i * n + j] / z } else { 0.0 }
+                                let mult: f64 = 4.0 * (pij - qij) * qnum[i * n + j]
+                                let gi0: u64 = i * out_dim
+                                let gj0: u64 = j * out_dim
+                                let gx: f64 = g2[gi0] + mult * (y[gi0] - y[gj0])
+                                let gy: f64 = g2[gi0 + 1] + mult * (y[gi0 + 1] - y[gj0 + 1])
+                                let g3: Vec<f64> = vec_set(vec_set(g2, gi0, gx), gi0 + 1, gy)
+                                continue(j + 1, g3)
+                            }
+                        }
+                    }
+                    continue(i + 1, gnext)
+                }
+            }
+
+            let st: StepState = {
+                let y_new: Vec<f64> = Vec.with_capacity<f64>(n * out_dim)
+                let vel_new: Vec<f64> = Vec.with_capacity<f64>(n * out_dim)
+                let gains_new: Vec<f64> = Vec.with_capacity<f64>(n * out_dim)
+                loop (k: u64 = 0, yacc: Vec<f64> = y_new, vacc: Vec<f64> = vel_new, gacc2: Vec<f64> = gains_new) {
+                    if k >= n * out_dim {
+                        break step_state(yacc, vacc, gacc2)
+                    } else {
+                        let grad_k: f64 = grad[k]
+                        let vel_k: f64 = vel[k]
+                        let gain_k: f64 = gains[k]
+                        let same_sign: bool = (grad_k > 0.0 && vel_k > 0.0) || (grad_k < 0.0 && vel_k < 0.0)
+                        let gain_next: f64 = if same_sign {
+                            if gain_k * 0.8 < 0.01 { 0.01 } else { gain_k * 0.8 }
+                        } else {
+                            gain_k + 0.2
+                        }
+                        let vel_next: f64 = momentum * vel_k - lr * gain_next * grad_k
+                        yacc.push(y[k] + vel_next)
+                        vacc.push(vel_next)
+                        gacc2.push(gain_next)
+                        continue(k + 1, yacc, vacc, gacc2)
+                    }
+                }
+            }
+            continue(it + 1, st.y, st.vel, st.gains)
+        }
+    }
+}
+
+test "sq_dist_flat basic" {
+    let xs: Vec<f64> = [0.0, 0.0, 3.0, 4.0]
+    let d = sq_dist_flat(xs, 0, 1, 2)
+    assert d == 25.0
+}
+
+test "joint_probabilities sums to 1" {
+    let xs: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    let p = joint_probabilities(xs, 3, 2, 1.0)
+    let s = sum_vec(p)
+    assert abs_f64(s - 1.0) < 1.0e-6
+}
