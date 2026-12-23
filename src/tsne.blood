@@ -24,27 +24,43 @@ fn sum_vec(xs: Vec<f64>) -> f64 {
     }
 }
 
+/// Conditional Gaussian row p_{j|i} with log-sum-exp stabilization (no underflow at large beta).
 fn row_from_beta(sq_dists_row: Vec<f64>, i: u64, n: u64, beta: f64) -> Vec<f64> {
+    // max logit over j != i
+    let first_j: u64 = if i == 0 { 1 } else { 0 }
+    let logit0: f64 = 0.0 - beta * sq_dists_row[first_j]
+    let max_logit: f64 = loop (j: u64 = 0, best: f64 = logit0) {
+        if j >= n {
+            break best
+        } else {
+            if j == i {
+                continue(j + 1, best)
+            } else {
+                let l: f64 = 0.0 - beta * sq_dists_row[j]
+                continue(j + 1, if l > best { l } else { best })
+            }
+        }
+    }
     let raw: Vec<f64> = Vec.with_capacity<f64>(n)
     loop (j: u64 = 0, raw_acc: Vec<f64> = raw) {
         if j >= n {
             let sum: f64 = sum_vec(raw_acc)
             let out: Vec<f64> = Vec.with_capacity<f64>(n)
-            loop (k: u64 = 0, out_acc: Vec<f64> = out) {
+            let normalized: Vec<f64> = loop (k: u64 = 0, acc: Vec<f64> = out) {
                 if k >= n {
-                    break out_acc
+                    break acc
                 } else {
                     let v: f64 = if sum > 0.0 { raw_acc[k] / sum } else { 0.0 }
-                    out_acc.push(v)
-                    continue(k + 1, out_acc)
+                    acc.push(v)
+                    continue(k + 1, acc)
                 }
             }
-            break out_acc
+            break normalized
         } else {
             if j == i {
                 raw_acc.push(0.0)
             } else {
-                raw_acc.push(std.f64.exp(0.0 - beta * sq_dists_row[j]))
+                raw_acc.push(std.f64.exp((0.0 - beta * sq_dists_row[j]) - max_logit))
             }
             continue(j + 1, raw_acc)
         }
@@ -128,30 +144,32 @@ pub fn joint_probabilities(xs: Vec<f64>, n: u64, dim: u64, perplexity: f64) -> V
         if i >= n {
             let out: Vec<f64> = Vec.with_capacity<f64>(n * n)
             let denom: f64 = 2.0 * n.to_f64()
-            loop (idx: u64 = 0, out_acc: Vec<f64> = out) {
+            let sym: Vec<f64> = loop (idx: u64 = 0, acc: Vec<f64> = out) {
                 if idx >= n * n {
-                    break out_acc
+                    break acc
                 } else {
                     let ii: u64 = idx / n
                     let jj: u64 = idx % n
                     let v: f64 = (p_acc[ii * n + jj] + p_acc[jj * n + ii]) / denom
-                    out_acc.push(v)
-                    continue(idx + 1, out_acc)
+                    acc.push(v)
+                    continue(idx + 1, acc)
                 }
             }
-            break out_acc
+            break sym
         } else {
-            let row_d: Vec<f64> = Vec.with_capacity<f64>(n)
-            loop (j: u64 = 0, rd: Vec<f64> = row_d) {
-                if j >= n {
-                    break rd
-                } else {
-                    rd.push(d2[i * n + j])
-                    continue(j + 1, rd)
+            let row_d: Vec<f64> = {
+                let init: Vec<f64> = Vec.with_capacity<f64>(n)
+                loop (j: u64 = 0, rd: Vec<f64> = init) {
+                    if j >= n {
+                        break rd
+                    } else {
+                        rd.push(d2[i * n + j])
+                        continue(j + 1, rd)
+                    }
                 }
             }
             let prow: Vec<f64> = conditional_row(row_d, i, n, target_h)
-            loop (j: u64 = 0, p2: Vec<f64> = p_acc) {
+            let p_next: Vec<f64> = loop (j: u64 = 0, p2: Vec<f64> = p_acc) {
                 if j >= n {
                     break p2
                 } else {
@@ -159,7 +177,7 @@ pub fn joint_probabilities(xs: Vec<f64>, n: u64, dim: u64, perplexity: f64) -> V
                     continue(j + 1, p2)
                 }
             }
-            continue(i + 1, p2)
+            continue(i + 1, p_next)
         }
     }
 }
@@ -243,14 +261,13 @@ pub fn init_embedding(n: u64, out_dim: u64, seed: u64) -> Vec<f64> {
     }
 }
 
-@derive(Copy)
 struct StepState {
     y: Vec<f64>,
     vel: Vec<f64>,
     gains: Vec<f64>,
 }
 
-fn step_state(y: Vec<f64>, vel: Vec<f64>, gains: Vec<f64>) -> StepState {
+fn step_state(move y: Vec<f64>, move vel: Vec<f64>, move gains: Vec<f64>) -> StepState {
     StepState { y: y, vel: vel, gains: gains }
 }
 
@@ -367,4 +384,14 @@ test "joint_probabilities sums to 1" {
     let p = joint_probabilities(xs, 3, 2, 1.0)
     let s = sum_vec(p)
     assert abs_f64(s - 1.0) < 1.0e-6
+}
+
+test "tsne_2d separates two clusters" {
+    // Two tight clusters in 2D high-dim space: (0,0),(0.1,0),(0,0.1) vs (10,10),(10.1,10),(10,10.1)
+    let xs: Vec<f64> = [0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 10.0, 10.0, 10.1, 10.0, 10.0, 10.1]
+    let y = tsne_2d(xs, 6, 2, 1.0, 200, 42)
+    assert y.len() == 12
+    let d_same: f64 = sq_dist_flat(y, 0, 1, 2)
+    let d_far: f64 = sq_dist_flat(y, 0, 3, 2)
+    assert d_far > d_same
 }
